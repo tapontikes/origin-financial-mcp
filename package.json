@@ -1,0 +1,28 @@
+{
+  "name": "origin-readonly-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Unofficial read-only Origin Financial MCP scaffold. Synthetic demo works; live integration is not yet verified.",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=24.0.0 <25" },
+  "bin": { "origin-readonly-mcp": "dist/cli.js" },
+  "files": ["dist", "README.md", "LICENSE", "SECURITY.md", "docs"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/cli.js",
+    "demo": "node dist/cli.js --demo",
+    "test": "npm run build && node --test tests/*.test.mjs",
+    "check:public": "node scripts/check-public.mjs",
+    "check": "npm run typecheck && npm test && npm run check:public"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.30.0",
+    "zod": "4.6.5"
+  },
+  "devDependencies": {
+    "@types/node": "24.0.0",
+    "typescript": "7.0.2"
+  }
+}

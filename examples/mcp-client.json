@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "origin-readonly-demo": {
+      "command": "node",
+      "args": ["/absolute/path/to/origin-readonly-mcp/dist/cli.js", "--demo"]
+    }
+  }
+}
