@@ -1,4 +1,4 @@
-# Security policy
+# Security boundaries
 
 ## Current status
 
@@ -14,14 +14,6 @@ The demo is functional. Live authentication and live data mapping are not implem
 - Merchant and category text can carry prompt injection. Treat these fields as data. The connector does not execute their contents.
 - No telemetry, persistent financial cache, public network listener, write tools, or generic HTTP proxy is included.
 
-## Public contributions
+## Public source
 
-Use only handwritten synthetic fixtures. Do not include passwords, access/refresh tokens, cookies, account numbers, personal contact information, tax documents, financial exports, HAR files, browser profiles, or screenshots of accounts. Sanitized network captures can still contain financial data.
-
-`npm run check:public` detects selected patterns and prohibited filenames. It is not a comprehensive DLP scanner. Review staged changes and Git history. `.gitignore` does not remove already committed files.
-
-## Reporting
-
-Never put credentials or private records in a public issue. Once the repository is hosted, use GitHub's **Report a vulnerability** feature if the maintainer has enabled it. If private reporting is unavailable, open an issue asking for a private contact channel without including exploit details or sensitive data.
-
-If a real credential is committed, revoke it first. Removing it from a later commit is insufficient. Assess history, logs, CI artifacts, and forks separately.
+Keep credentials, account records, exports, and network captures outside the repository. Sanitized network captures can still contain financial data. `.gitignore` does not remove already committed files.

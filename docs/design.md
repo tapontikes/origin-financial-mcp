@@ -21,7 +21,7 @@ flowchart TD
   Credentials["Local credential provider: planned"] -.-> Transport
 ```
 
-Solid lines describe the running scaffold. Dashed lines describe the planned live integration. `OriginReadTransport` exists as an isolated, tested seam. No server tool currently instantiates it.
+Solid lines describe the running scaffold. Dashed lines describe the planned live integration. `OriginReadTransport` exists as an isolated integration seam. No server tool currently instantiates it.
 
 | Decision | Reason | Tradeoff |
 | --- | --- | --- |
@@ -49,7 +49,7 @@ Steps 3–5 are not wired for live access. Never pass raw upstream JSON directly
 
 Use a separate local CLI sign-in flow. The first live milestone can validate a short-lived session in a private developer environment. The public release should not require users to paste tokens into prompts, command arguments, repository files, or issues.
 
-Preferred storage is the operating system credential store. If a headless Linux deployment needs a file fallback, require a user-owned absolute path outside the checkout, a private parent directory, owner-only permissions, atomic writes, and explicit local configuration. Decide and test the fallback before implementing it. The scaffold reads and writes no credentials.
+Preferred storage is the operating system credential store. If a headless Linux deployment needs a file fallback, require a user-owned absolute path outside the checkout, a private parent directory, owner-only permissions, atomic writes, and explicit local configuration. Decide the fallback before implementing it. The scaffold reads and writes no credentials.
 
 Use the app's actual identity flow after verification. Public code indicates Cognito and ID-token authorization, but does not establish the enabled refresh grant, refresh lifetime, rotation policy, device binding, or MFA cadence. Do not hardcode public app-client identifiers as if they were a supported integration contract.
 

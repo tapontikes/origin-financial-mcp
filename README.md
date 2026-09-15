@@ -10,7 +10,6 @@ Requires Node.js 24 and npm. After extracting or cloning this repository:
 
 ```sh
 npm ci
-npm run check
 npm run build
 node dist/cli.js --demo
 ```
@@ -54,7 +53,7 @@ Amounts use decimal **strings of integer minor units**, a currency code, and fra
 - Demo filtering, bounded paging, explicit transfer/pending status, and synthetic budget summaries.
 - Strict output schemas and fixed, credential-free public error messages.
 - An internal HTTP transport seam with fixed GET operations, redirect refusal, a timeout, and a streamed response limit. The server does not invoke it.
-- CI, public-content checks, tests, and a design for implementing live access.
+- A design and roadmap for implementing live access.
 
 ## What remains
 
@@ -65,15 +64,14 @@ Amounts use decimal **strings of integer minor units**, a currency code, and fra
 
 No password capture, HAR upload, browser-session scraping, public HTTP listener, or write tools are included. Authentication must be completed outside the model's tool inputs. “Read-only” describes connector behavior; it does not establish that an Origin session token has read-only permissions.
 
-## Design and contributions
+## Design
 
 - [Architecture and decisions](docs/design.md)
 - [Tool contract](docs/tool-contract.md)
 - [Research evidence and unknowns](docs/research.md)
 - [Implementation milestones](docs/roadmap.md)
 - [Security boundaries](SECURITY.md)
-- [Contribution rules](CONTRIBUTING.md)
 
-The repository is intended to be public. Use synthetic data in issues, tests, and pull requests. Never commit session tokens, financial exports, browser profiles, or network captures. `npm run check:public` is a supplemental check, not proof that no sensitive content exists.
+The repository is public. Never commit session tokens, financial exports, browser profiles, or network captures.
 
 The source uses the MIT license. `private: true` in `package.json` prevents accidental npm publication and does not prevent a public GitHub repository.

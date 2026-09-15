@@ -5,7 +5,6 @@
 - Five tools with strict input/output contracts.
 - Explicit synthetic demo and fail-closed live adapter.
 - Fixed-origin GET transport seam, never exposed as a generic tool.
-- MCP integration tests, privacy checks, CI, and contribution guidance.
 
 ## 1. Authenticated feasibility — next
 
@@ -29,11 +28,11 @@ Exit criteria: real local reads match the UI, no raw upstream response reaches M
 
 Implement category hierarchy and budget month mapping. Add single-flight refresh, bounded retry behavior, process-wide rate limits, and actual upstream health checks that remain distinct from local configuration status. Document data freshness and any account coverage limits.
 
-Exit criteria: restart and refresh tests pass, all tool contracts are supported, and synthetic fixtures cover pending/posted transitions, transfers, refunds, missing categories, multiple currencies, and partial responses.
+Confirm restart and refresh behavior, and verify pending/posted transitions, transfers, refunds, missing categories, multiple currencies, and partial responses against the app.
 
 ## 4. Public live release
 
-Review only original connector source and synthetic fixtures. Enable GitHub secret scanning/push protection where available. Review dependencies and the complete Git history. Confirm repository ownership and security reporting settings. Exercise clean installation on Node 24 on supported platforms. Select a package namespace before removing `private: true`. Add remote package/release publishing only as a separate task.
+Document supported login methods and known limitations. Keep credentials and financial records out of the public repository. Select a package namespace before removing `private: true` if npm distribution becomes useful.
 
 ## Rough effort
 
