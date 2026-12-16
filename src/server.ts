@@ -7,7 +7,8 @@ import {
   merchantHistoryInput, merchantHistoryOutput, rulesOutput,
   updateTransactionsInput, updateTransactionsOutput, createRuleInput, createRuleOutput,
   deleteRuleInput, deleteRuleOutput, changeHistoryInput, changeHistoryOutput, revertInput, revertOutput,
-  spendingInput, spendingOutput, recategorizeMatchingInput, recategorizeMatchingOutput
+  spendingInput, spendingOutput, recategorizeMatchingInput, recategorizeMatchingOutput,
+  createCategoryInput, createCategoryOutput
 } from "./contracts.js";
 import { publicError } from "./errors.js";
 
@@ -111,6 +112,13 @@ export function createServer(adapter: FinanceAdapter) {
         inputSchema: recategorizeMatchingInput, outputSchema: recategorizeMatchingOutput,
         annotations: { ...writeAnnotations, idempotentHint: true }
       }, (q) => result(recategorizeMatchingOutput, () => recat(q)));
+    }
+    if (adapter.createCategory) {
+      const mk = adapter.createCategory.bind(adapter);
+      server.registerTool("create_category", {
+        description: "WRITES TO ORIGIN. Create a custom expense or income category (optionally in a named category group, with an Origin icon and color). If a category with that name already exists, returns its id and creates nothing. The new id works immediately with update_transactions, recategorize_matching and create_category_rule. Journaled; revert_changes archives it. Only call after the user approved the name.",
+        inputSchema: createCategoryInput, outputSchema: createCategoryOutput, annotations: { ...writeAnnotations, idempotentHint: true }
+      }, (q) => result(createCategoryOutput, () => mk(q)));
     }
     if (adapter.revertChanges) {
       const revert = adapter.revertChanges.bind(adapter);

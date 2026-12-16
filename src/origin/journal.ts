@@ -20,7 +20,9 @@ export type JournalEntry = {
   | { kind: "transaction"; transactionId: string; label: string | null; before: TxSnapshot | null; after: TxSnapshot | null; request: Record<string, unknown> }
   | { kind: "create_rule"; ruleId: string | null; rule: RuleSpec }
   | { kind: "delete_rule"; ruleId: string; rule: RuleSpec | null }
+  | { kind: "create_category"; categoryId: string | null; category: CategorySpec }
 );
+export interface CategorySpec { title: string; colorKey: string; icon: string; primaryCategory: "expense" | "income"; categoryGroupId: string }
 
 export function journalPath(): string {
   const override = process.env.ORIGIN_MCP_JOURNAL_FILE;

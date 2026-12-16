@@ -58,6 +58,16 @@ export type ReadOperation = keyof typeof operations;
 // Write catalog: only used when the server runs with writes explicitly enabled.
 // Bodies are snake_cased like the web app's request interceptor does.
 const detailedId = z.string().regex(/^[0-9a-f]{24}$/);
+const categoryBody = z.object({
+  title: z.string().min(1).max(60),
+  color_key: z.string().regex(/^[a-z]+(-[a-z]+)?$/),
+  icon: z.string().regex(/^[A-Za-z]{2,40}$/),
+  primary_category: z.enum(["expense", "income"]),
+  category_group_id: detailedId,
+  is_archived: z.boolean(),
+  type: z.literal("user"),
+  original_label: z.null()
+}).strict();
 const writeOperations = {
   updateTransaction: {
     method: "PATCH", host: "spending", path: "/transactions/{transactionId}",
@@ -88,7 +98,10 @@ const writeOperations = {
       ignored_transactions: z.array(z.never()).max(0)
     }).strict()
   },
-  deleteRule: { method: "DELETE", host: "spending", path: "/rules/{ruleId}", body: z.undefined() }
+  deleteRule: { method: "DELETE", host: "spending", path: "/rules/{ruleId}", body: z.undefined() },
+  // Custom categories, as the web app's category dialog sends them (POST creates, PATCH edits/archives).
+  createCategory: { method: "POST", host: "spending", path: "/detailed-category", body: categoryBody },
+  updateCategory: { method: "PATCH", host: "spending", path: "/detailed-category/{categoryId}", body: categoryBody }
 } as const;
 export type WriteOperation = keyof typeof writeOperations;
 export interface ReadResult { status: number; body: unknown }

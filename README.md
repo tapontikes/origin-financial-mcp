@@ -61,7 +61,9 @@ Other MCP clients can adapt [examples/mcp-client.json](examples/mcp-client.json)
 | `get_spending_breakdown` (live) | dates, `groupBy` category / merchant / group / account, `kind` expense / income | Totals with share, count and change vs the previous period (whole months compare to whole months, month-to-date to the same days last month) |
 | `list_transactions_to_review`, `get_merchant_category_history`, `list_rules`, `list_change_history` (live) | | The review backlog, per-merchant category patterns, existing rules, the change journal |
 
-With `--allow-writes`: `update_transactions`, `create_category_rule`, `delete_category_rule`, `revert_changes`, and `recategorize_matching`, which fixes past transactions matching a merchant or description (rules only affect new ones). It previews by default, changes nothing without `apply: true`, skips transfers and hand-edited transactions unless asked, and journals every change so `revert_changes` can undo it.
+With `--allow-writes`: `update_transactions`, `create_category_rule`, `delete_category_rule`, `revert_changes`, `create_category` (custom expense/income category, optionally in a named group; returns the existing one instead of duplicating; revert archives it), and `recategorize_matching`, which fixes past transactions matching a merchant or description (rules only affect new ones). It previews by default, changes nothing without `apply: true`, skips transfers and hand-edited transactions unless asked, and journals every change so `revert_changes` can undo it.
+
+Categories created in the Origin app work immediately: a category id the server has not seen makes it re-read Origin's list before refusing.
 
 Amounts use decimal **strings of integer minor units**, a currency code, and fraction digits, plus a readable `text` such as `"-$52.00"`. USD `"-5200"` with `fractionDigits: 2` is a $52.00 outflow. Budget and spending-breakdown amounts are positive for money spent. Account liabilities are negative. The demo's balance snapshots are independent of its short transaction sample. See [the tool contract](docs/tool-contract.md).
 

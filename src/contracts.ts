@@ -328,6 +328,25 @@ export const revertOutput = z.object({
   results: z.array(z.object({ kind: z.string(), target: z.string(), outcome: z.enum(["reverted", "skipped", "failed"]), reason: z.string().nullable() }).strict())
 }).strict();
 
+export const createCategoryInput = z.object({
+  name: z.string().trim().min(1).max(60),
+  kind: z.enum(["expense", "income"]).default("expense"),
+  groupName: z.string().max(100).optional().describe("Category group to put it in, by name (see get_budget_summary groups). Default: the first group of that kind."),
+  icon: z.string().regex(/^[A-Za-z]{2,40}$/).optional().describe("Phosphor icon name as Origin uses, e.g. Fish, House, ForkKnife, Plant. Default TagSimple."),
+  colorKey: z.string().regex(/^[a-z]+(-[a-z]+)?$/).optional().describe("Origin color key, e.g. cyan, lime, rust, indigo, pink, orange-light. Default indigo."),
+  note: z.string().max(200).optional()
+}).strict();
+export const createCategoryOutput = z.object({
+  meta: metaSchema,
+  batchId: z.string().nullable(),
+  created: z.boolean(),
+  categoryId: id,
+  name: z.string(),
+  kind: z.enum(["expense", "income"]),
+  groupName: z.string().nullable(),
+  text: z.string()
+}).strict();
+
 export type ReviewQuery = z.infer<typeof reviewInput>;
 export type MerchantHistoryQuery = z.infer<typeof merchantHistoryInput>;
 export type UpdateTransactionsInput = z.infer<typeof updateTransactionsInput>;
@@ -360,4 +379,5 @@ export interface FinanceAdapter {
   revertChanges?(input: z.infer<typeof revertInput>): Promise<z.infer<typeof revertOutput>>;
   getSpendingBreakdown?(input: z.infer<typeof spendingInput>): Promise<z.infer<typeof spendingOutput>>;
   recategorizeMatching?(input: z.infer<typeof recategorizeMatchingInput>): Promise<z.infer<typeof recategorizeMatchingOutput>>;
+  createCategory?(input: z.infer<typeof createCategoryInput>): Promise<z.infer<typeof createCategoryOutput>>;
 }

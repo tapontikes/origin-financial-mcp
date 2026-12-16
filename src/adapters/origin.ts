@@ -2,12 +2,12 @@ import { z } from "zod";
 import type {
   FinanceAdapter, AccountsResult, TransactionsResult, CategoriesResult, BudgetResult,
   ConnectionStatus, TransactionQuery, BudgetQuery, ReviewQuery, MerchantHistoryQuery,
-  UpdateTransactionsInput, CreateRuleInput, spendingInput, recategorizeMatchingInput
+  UpdateTransactionsInput, CreateRuleInput, spendingInput, recategorizeMatchingInput, createCategoryInput
 } from "../contracts.js";
 import { ConnectorError } from "../errors.js";
 import { CognitoCredentialProvider } from "../origin/cognito.js";
 import { OriginReadTransport } from "../origin/transport.js";
-import { Journal, newBatchId, type JournalEntry, type RuleSpec, type TxSnapshot } from "../origin/journal.js";
+import { Journal, newBatchId, type CategorySpec, type JournalEntry, type RuleSpec, type TxSnapshot } from "../origin/journal.js";
 
 // ---------------------------------------------------------------------------
 // Upstream shapes (after snake->camel conversion). Derived from the zod schemas the
@@ -69,7 +69,8 @@ const upstreamSettings = z.looseObject({
   expenseCategories: z.record(z.string(), upstreamCategoryDetail).nullish(),
   incomeCategories: z.record(z.string(), upstreamCategoryDetail).nullish(),
   transferCategories: z.record(z.string(), upstreamCategoryDetail).nullish(),
-  expenseCategoryGroups: z.array(z.looseObject({ id: z.string(), title: z.string(), categoryIds: z.array(z.string()).default([]) })).nullish()
+  expenseCategoryGroups: z.array(z.looseObject({ id: z.string(), title: z.string(), categoryIds: z.array(z.string()).default([]) })).nullish(),
+  incomeCategoryGroups: z.array(z.looseObject({ id: z.string(), title: z.string(), categoryIds: z.array(z.string()).default([]) })).nullish()
 });
 const upstreamRules = z.array(z.looseObject({
   id: z.string(),
@@ -202,6 +203,11 @@ const meta = (warnings: string[] = []) => ({
   source: "origin" as const, fetchedAt: new Date().toISOString(), upstreamAsOf: null, warnings
 });
 
+const categoryBody = (c: CategorySpec, archived: boolean) => ({
+  title: c.title, color_key: c.colorKey, icon: c.icon, primary_category: c.primaryCategory,
+  category_group_id: c.categoryGroupId, is_archived: archived, type: "user" as const, original_label: null
+});
+
 // ---------------------------------------------------------------------------
 export class OriginAdapter implements FinanceAdapter {
   readonly mode = "live" as const;
@@ -217,8 +223,8 @@ export class OriginAdapter implements FinanceAdapter {
 
   get writesEnabled() { return this.transport.allowWrites; }
 
-  private async categories(): Promise<Map<string, CategoryInfo>> {
-    if (this.categoryCache && Date.now() - this.categoryCache.at < cacheMs) return this.categoryCache.map;
+  private async categories(force = false): Promise<Map<string, CategoryInfo>> {
+    if (!force && this.categoryCache && Date.now() - this.categoryCache.at < cacheMs) return this.categoryCache.map;
     const raw = parse(upstreamSettings, await this.transport.read("settings"));
     const map = new Map<string, CategoryInfo>();
     for (const [primary, group] of [["expense", raw.expenseCategories], ["income", raw.incomeCategories], ["transfer", raw.transferCategories]] as const) {
@@ -228,6 +234,11 @@ export class OriginAdapter implements FinanceAdapter {
     const groups = new Map((raw.expenseCategoryGroups ?? []).map((g) => [g.id, { name: clip(g.title, 100), categoryIds: g.categoryIds }]));
     this.categoryCache = { at: Date.now(), map, groups };
     return map;
+  }
+
+  /** A category by id. A miss re-reads Origin first, so categories created in the app work right away. */
+  private async category(id: string): Promise<CategoryInfo | undefined> {
+    return (await this.categories()).get(id) ?? (await this.categories(true)).get(id);
   }
 
   private async categoryGroups() {
@@ -441,7 +452,7 @@ export class OriginAdapter implements FinanceAdapter {
       try {
         const body: Record<string, unknown> = {};
         if (u.categoryId) {
-          const cat = cats.get(u.categoryId);
+          const cat = cats.get(u.categoryId) ?? await this.category(u.categoryId);
           if (!cat || cat.archived) throw new ConnectorError("UNKNOWN_CATEGORY");
           body.category = { primary: cat.primary, detailed: u.categoryId, subcategory: u.subcategory ?? EMPTY_SUBCATEGORY };
         }
@@ -478,8 +489,7 @@ export class OriginAdapter implements FinanceAdapter {
   }
 
   async createRule(input: CreateRuleInput, ctx: { batchId?: string; revertOf?: string } = {}) {
-    const cats = await this.categories();
-    const cat = cats.get(input.categoryId);
+    const cat = await this.category(input.categoryId);
     if (!cat || cat.archived) throw new ConnectorError("UNKNOWN_CATEGORY");
     const conditions: RuleSpec["conditions"] = [{ field: input.matchField, operator: input.operator, value: input.value }];
     if (input.accountId) conditions.push({ field: "accountId", operator: "equal", value: input.accountId });
@@ -549,8 +559,9 @@ export class OriginAdapter implements FinanceAdapter {
     })).sort((a, b) => b.at.localeCompare(a.at));
     const detail = input.batchId ? (batches.get(input.batchId) ?? []).map((e) => ({
       kind: e.kind, state: e.state, error: e.error ?? null,
-      target: e.kind === "transaction" ? e.transactionId : e.ruleId,
-      label: e.kind === "transaction" ? e.label : clip(e.rule ? e.rule.conditions.map((c) => `${c.field} ${c.operator} ${c.value}`).join(" & ") : "", 300) || null,
+      target: e.kind === "transaction" ? e.transactionId : e.kind === "create_category" ? e.categoryId : e.ruleId,
+      label: e.kind === "transaction" ? e.label : e.kind === "create_category" ? clip(`category "${e.category.title}" (${e.category.primaryCategory})`, 300)
+        : clip(e.rule ? e.rule.conditions.map((c) => `${c.field} ${c.operator} ${c.value}`).join(" & ") : "", 300) || null,
       before: e.kind === "transaction" ? e.before : null,
       after: e.kind === "transaction" ? e.after : null
     })) : null;
@@ -579,6 +590,13 @@ export class OriginAdapter implements FinanceAdapter {
           ...(e.before.subcategory && { subcategory: e.before.subcategory }),
           ...((e.before.reviewStatus === "reviewed" || e.before.reviewStatus === "pending") && { markReviewed: e.before.reviewStatus === "reviewed" })
         });
+      } else if (e.kind === "create_category") {
+        if (e.state !== "applied" || !e.categoryId) { results.push({ kind: e.kind, target: e.categoryId ?? "-", outcome: "skipped", reason: "Category was never created." }); continue; }
+        try {
+          await this.transport.write("updateCategory", { categoryId: e.categoryId }, categoryBody(e.category, true));
+          this.categoryCache = null;
+          results.push({ kind: e.kind, target: e.categoryId, outcome: "reverted", reason: "Category archived (Origin keeps archived categories; transactions in it keep it)." });
+        } catch (error) { results.push({ kind: e.kind, target: e.categoryId, outcome: "failed", reason: error instanceof ConnectorError ? error.code : "INTERNAL_ERROR" }); }
       } else if (e.kind === "create_rule") {
         if (!e.ruleId) { results.push({ kind: e.kind, target: "-", outcome: "skipped", reason: "Rule was never created." }); continue; }
         try { await this.deleteRule({ ruleId: e.ruleId }, { batchId: revertId, revertOf: input.batchId }); results.push({ kind: e.kind, target: e.ruleId, outcome: "reverted", reason: "Rule deleted." }); }
@@ -598,6 +616,7 @@ export class OriginAdapter implements FinanceAdapter {
 
   async listCategories(): Promise<CategoriesResult> {
     const raw = parse(upstreamSettings, await this.transport.read("settings"));
+    this.categoryCache = null;      // what the caller sees now is what the write tools check next
     const seen = new Map<string, string>();
     for (const group of [raw.expenseCategories, raw.incomeCategories, raw.transferCategories]) {
       for (const c of Object.values(group ?? {})) {
@@ -765,8 +784,8 @@ export class OriginAdapter implements FinanceAdapter {
   }
 
   async recategorizeMatching(input: z.infer<typeof recategorizeMatchingInput>) {
+    const target = await this.category(input.categoryId);
     const cats = await this.categories();
-    const target = cats.get(input.categoryId);
     if (!target || target.archived) throw new ConnectorError("UNKNOWN_CATEGORY");
     const endDate = input.endDate ?? today();
     const startDate = input.startDate ?? addDays(endDate, -365);
@@ -838,6 +857,41 @@ export class OriginAdapter implements FinanceAdapter {
           outcome: o ? o.outcome : f.outcome, error: o?.error ?? null
         };
       })
+    };
+  }
+
+  async createCategory(input: z.infer<typeof createCategoryInput>) {
+    const raw = parse(upstreamSettings, await this.transport.read("settings"));
+    const name = input.name.trim().replace(/\s+/g, " ");
+    const groups = (input.kind === "income" ? raw.incomeCategoryGroups : raw.expenseCategoryGroups) ?? [];
+    const existing = Object.values((input.kind === "income" ? raw.incomeCategories : raw.expenseCategories) ?? {})
+      .find((c) => !c.isArchived && c.label.trim().toLowerCase() === name.toLowerCase());
+    const groupNameOf = (id: string) => groups.find((g) => g.categoryIds.includes(id))?.title ?? null;
+    if (existing) {
+      this.categoryCache = null;
+      return { meta: meta(), batchId: null, created: false, categoryId: existing.id, name: existing.label, kind: input.kind,
+        groupName: groupNameOf(existing.id), text: `"${existing.label}" already exists (${input.kind}); use categoryId ${existing.id}. Nothing was created.` };
+    }
+    const group = input.groupName ? groups.find((g) => g.title.trim().toLowerCase() === input.groupName!.trim().toLowerCase()) : groups[0];
+    if (!group) throw new ConnectorError(input.groupName ? "UNKNOWN_GROUP" : "INVALID_RESPONSE");
+    const spec: CategorySpec = { title: name, colorKey: input.colorKey ?? "indigo", icon: input.icon ?? "TagSimple", primaryCategory: input.kind, categoryGroupId: group.id };
+    const batchId = newBatchId();
+    const entry = { v: 1 as const, batchId, seq: 0, note: input.note ?? null, revertOf: null, kind: "create_category" as const, category: spec };
+    await this.journal.append({ ...entry, at: new Date().toISOString(), state: "pending", categoryId: null });
+    let created: { id: string };
+    try {
+      created = parse(z.looseObject({ id: z.string().regex(/^[0-9a-f]{24}$/) }), await this.transport.write("createCategory", {}, categoryBody(spec, false)));
+    } catch (error) {
+      await this.journal.append({ ...entry, at: new Date().toISOString(), state: "failed", categoryId: null, error: error instanceof ConnectorError ? error.code : "INTERNAL_ERROR" }).catch(() => undefined);
+      throw error;
+    }
+    await this.journal.append({ ...entry, at: new Date().toISOString(), state: "applied", categoryId: created.id });
+    this.categoryCache = null;
+    const usable = await this.category(created.id);
+    return {
+      meta: meta(usable ? [] : ["Created, but Origin's category list does not show it yet; try again in a moment."]),
+      batchId, created: true, categoryId: created.id, name, kind: input.kind, groupName: group.title,
+      text: `Created ${input.kind} category "${name}" in group ${group.title} (id ${created.id}). It can be used right away; undo with revert_changes batchId ${batchId} (archives it).`
     };
   }
 
