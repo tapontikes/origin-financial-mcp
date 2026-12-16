@@ -26,3 +26,28 @@ This is an undocumented interface, not a supported public API contract. Demo dom
 - [Chrome HAR export behavior](https://developer.chrome.com/docs/devtools/network/reference)
 
 Chrome's sanitized HAR export removes selected sensitive headers. It does not make response bodies or financial records safe to publish. Prefer handwritten minimal synthetic fixtures that reproduce schema structure.
+
+## Update 2026-12-16 (bundle re-inspection, no authenticated requests)
+
+| Finding | Detail |
+| --- | --- |
+| Cognito | Pool `us-east-1_4bg5WkANI`, public web client `4esm6guq5l5gvn9nhhqti4psig`; tokens stored in non-HttpOnly cookies on app.useorigin.com |
+| Key casing | Spending client converts request params camel→snake and responses snake→camel. Account-management client does not |
+| `GET /transactions` | Params `start_date`, `end_date`, `page`, `page_size`, repeated `account_ids`, `detailed_categories`, `status` (pending/completed), `deletion_status`. Response `{currentPage,pageSize,totalPages,totalRecords,data[]}`; item has `amount` (number), `type` withdrawal/deposit, `status` pending/completed/canceled/error, `category{detailed,primary}` |
+| `GET /subcategories` | `{categories:[{primaryCategory, detailedCategories:[{detailedCategory, subcategories[]}]}]}` |
+| `GET /v2/budget-expenses-overview` | `categoriesBreakdown[{detailedCategory, budget, comparison{currentMonthAmount}}]`; exact query params are unverified (start/end dates assumed) |
+| `/accounts-information` | Names, masks and institutions only: **no balances** |
+| Balances | `GET https://api.useorigin.com/account-management/members/{memberId}/connections`: accounts with `balance`, `category` asset/liability, `currencyCode`, `balanceUpdatedAt` |
+| Official MCP | `https://mcp.useorigin.com/mcp`, OAuth 2.1 with DCR and PKCE, scopes `origin.read`/`origin.write`; gated per account |
+
+Verified 2026-12-16 against a real account with `probe`:
+- Withdrawals are negative and deposits positive; amounts are decimal dollars. Dates are `YYYY-MM-DD`, newest first. Paging returned no duplicates across 6 pages.
+- Member id is the ID-token `sub`. Budget accepts `start_date`/`end_date`.
+- Transaction and budget `detailed` category values are 24-hex ids. `/subcategories` returns names, not ids. Labels for the ids come from `GET /settings` (`expenseCategories`, `incomeCategories`, `transferCategories` maps).
+- A transaction can reference an account that is missing from the non-deleted connections list (likely a closed account).
+
+## Writes (verified 2026-12-16)
+
+- `PATCH /transactions/{id}` with snake_case body `{"review_status":"reviewed"}` marks a transaction reviewed and sets `isEdited`. Category changes use `{"category":{"primary","detailed","subcategory"}}`, where `"__empty__"` clears the subcategory (as the web app does). Verified live: a category change also sets reviewStatus to reviewed, and an explicit subcategory restores it exactly.
+- `GET /transactions/to-review` (paged like `/transactions`), `GET /transactions/{id}`, `GET /rules`.
+- `POST /rules` body: `{conditions:[{field,operator,value}], operations:[{type:"replace",field,value}], splits:[], ignored_transactions:[]}`. Fields: vendor, description, accountId, amount, …; operators: equal, contains, isSimilar, …; operation fields: `/category/current/id`, `/reviewStatus`, `/vendor`, `/description`, `/showInSpending`. Verified live: creation returned `matchCount: 0` and left 4 already-matching past transactions untouched, so rules appear to apply to new transactions only. `DELETE /rules/{id}` removes a rule.

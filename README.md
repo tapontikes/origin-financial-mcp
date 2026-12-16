@@ -2,7 +2,7 @@
 
 An **unofficial**, local MCP server scaffold for reading Origin Financial data from OpenClaw and other MCP clients.
 
-**Status: runnable synthetic demo. Live Origin integration is not implemented or authenticated.** This project is not affiliated with or endorsed by Origin Financial. It does not provide investment advice.
+**Status: live read-only integration implemented (unofficial, pending verification against a real account with `probe`), plus a synthetic demo.** This project is not affiliated with or endorsed by Origin Financial. It does not provide investment advice.
 
 ## Quick start
 
@@ -17,6 +17,20 @@ node dist/cli.js --demo
 The last command waits for an MCP client on stdin. It is not an interactive chat. The demo contains handwritten January 2026 examples, including pending purchases and transfers. Every financial result is labeled `synthetic-demo`.
 
 There are no credentials to configure. The default mode is `live`, which reports `LIVE_NOT_READY` for financial reads. This prevents an omitted configuration from silently returning fictional finances.
+
+## Live setup
+
+```sh
+npm ci && npm run build
+node dist/cli.js login     # follow the prompts: run a snippet in DevTools on app.useorigin.com, paste the result
+node dist/cli.js probe     # checks every endpoint; prints response *shapes* only, never values
+```
+
+`login` stores a Cognito refresh token from your own browser session in `%APPDATA%\origin-readonly-mcp\session.json` (or `~/.config/...`; override with `ORIGIN_MCP_SESSION_FILE`). The server mints short-lived ID tokens from it and never sees your password. If Origin rotates the refresh token, the new one is saved. `logout` deletes the file. Sessions eventually expire, so run `login` again when `get_connection_status` reports `invalid`.
+
+Run the server with `node dist/cli.js` (live is the default, read-only). Add `--allow-writes` to expose `update_transactions` (recategorize and mark reviewed, returns previous categories for undo) and `create_category_rule`. Live-only read tools: `list_transactions_to_review`, `get_merchant_category_history`, `list_rules`, `list_change_history`.
+
+Every change is written to a local journal (`changes.jsonl` next to the session file) before it is sent and again after, grouped by batch with an optional note. After a disconnect, a new session can call `list_change_history` to see what was done, and `revert_changes` to undo a batch. Revert skips transactions edited again since then unless `force` is set. Rate-limited requests (HTTP 429) are retried with backoff. Origin also runs an official MCP server at `https://mcp.useorigin.com/mcp`. Prefer it once it is enabled for your account.
 
 ## Connect OpenClaw
 
@@ -55,14 +69,20 @@ Amounts use decimal **strings of integer minor units**, a currency code, and fra
 - An internal HTTP transport seam with fixed GET operations, redirect refusal, a timeout, and a streamed response limit. The server does not invoke it.
 - A design and roadmap for implementing live access.
 
-## What remains
+## HTTP mode (behind an MCP hub)
 
-- Local sign-in and secure credential storage, including MFA/SSO behavior.
-- Verified Origin response schemas and domain mappings.
-- Verified date/filter/page parameters and pagination completeness.
-- Token refresh, rate-limit coordination, and reconciliation against the Origin UI.
+`origin-readonly-mcp serve` speaks streamable HTTP instead of stdio, for running in a container behind an MCP hub or reverse proxy. It is not meant to face the internet directly.
 
-No password capture, HAR upload, browser-session scraping, public HTTP listener, or write tools are included. Authentication must be completed outside the model's tool inputs. “Read-only” describes connector behavior; it does not establish that an Origin session token has read-only permissions.
+- Every request must carry `Authorization: Bearer $ORIGIN_MCP_HTTP_TOKEN` (32+ characters, compared in constant time). `GET /healthz` is the only unauthenticated path.
+- Stateless: each POST to `/mcp` gets a fresh MCP server over one shared Origin sign-in.
+- `ORIGIN_MCP_HTTP_HOST` (default `127.0.0.1`), `ORIGIN_MCP_HTTP_PORT` (`8080`), `ORIGIN_MCP_SESSION_FILE`, `ORIGIN_MCP_JOURNAL_FILE`, `ORIGIN_MCP_ALLOW_WRITES=1`.
+- The `Dockerfile` builds a non-root image that runs `serve`, keeping the session and the change journal in `/data`. Mount `/data` from a directory only you can read, and don't publish the port; let the proxy reach it over a private network.
+
+Run `login` on your own machine, then copy `session.json` into the server's `/data`.
+
+## Boundaries
+
+No password capture, HAR upload or browser-session scraping is included. Authentication must be completed outside the model's tool inputs. Write tools exist only with `--allow-writes`, and every write is journaled and can be reverted. An Origin session token itself is not limited to reading.
 
 ## Design
 

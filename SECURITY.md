@@ -2,7 +2,7 @@
 
 ## Current status
 
-The demo is functional. Live authentication and live data mapping are not implemented. No credentials are required or loaded. The internal HTTP transport is a development seam that is not reachable from MCP tools.
+Live mode uses a Cognito refresh token copied from your own browser sign-in and stored in a local session file (never in the repository). Write tools (recategorize, notes, review status, rules) are only registered with `--allow-writes`, and every change is recorded in a local journal so it can be reverted. `serve` exposes the MCP server over HTTP behind a required bearer token.
 
 ## Boundaries
 
@@ -12,7 +12,8 @@ The demo is functional. Live authentication and live data mapping are not implem
 - A local agent with broad shell/filesystem permissions could access credentials outside MCP. This server cannot isolate secrets from other processes running as the same user. Use OS permissions or a separate service identity when that threat is relevant.
 - Financial data returned through MCP is available to the configured agent/model provider. Local execution does not make subsequent model processing local.
 - Merchant and category text can carry prompt injection. Treat these fields as data. The connector does not execute their contents.
-- No telemetry, persistent financial cache, public network listener, write tools, or generic HTTP proxy is included.
+- No telemetry, persistent financial cache or generic HTTP proxy is included. The HTTP mode (`serve`) requires a bearer token on every request. Put it behind a reverse proxy, never directly on the internet, because anyone with that token can read your finances and, with writes on, change categories and rules.
+- The change journal (`changes.jsonl`) contains transaction IDs, categories and notes. Keep it next to the session file, outside the repository.
 
 ## Public source
 
