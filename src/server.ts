@@ -39,7 +39,7 @@ export function createServer(adapter: FinanceAdapter) {
     inputSchema: emptyInput, outputSchema: categoriesOutput, annotations
   }, () => result(categoriesOutput, () => adapter.listCategories()));
   server.registerTool("get_budget_summary", {
-    description: "Read monthly planned and spent amounts by category. Demo spending excludes pending items and transfers." + demo,
+    description: "Budget for a month (default: this month): each budgeted category by name with planned, spent, remaining, % used and last month's spending; totals including unbudgeted spending, income and planned savings; spending per category group. Spent is positive for money out. Each category and the summary also have a readable `text` line." + demo,
     inputSchema: budgetInput, outputSchema: budgetOutput, annotations
   }, (query) => result(budgetOutput, () => adapter.getBudgetSummary(query)));
   server.registerTool("get_connection_status", {

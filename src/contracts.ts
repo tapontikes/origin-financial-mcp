@@ -59,7 +59,8 @@ export const transactionInput = z.object({
 });
 
 export const budgetInput = z.object({
-  month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/)
+  month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional()
+    .describe("YYYY-MM. Defaults to the current month.")
 }).strict();
 
 export const metaSchema = z.object({
@@ -79,13 +80,40 @@ export const transactionsOutput = z.object({
   nextPage: z.number().int().positive().nullable(),
   totalRecords: z.number().int().nonnegative().nullable()
 }).strict();
+// Budget amounts: spent is positive for money out (a negative spent = refunds exceeded spending).
 export const budgetOutput = z.object({
   meta: metaSchema,
   month: z.string(),
+  summary: z.object({
+    text: z.string(),                       // one readable line for the whole month
+    monthlyBudget: moneySchema,             // the overall monthly spending budget
+    assignedToCategories: moneySchema,      // sum of the category budgets
+    unassigned: moneySchema,                // monthlyBudget - assignedToCategories
+    spentInBudgetedCategories: moneySchema,
+    spentInUnbudgetedCategories: moneySchema,
+    totalSpent: moneySchema,
+    remaining: moneySchema,                 // monthlyBudget - totalSpent
+    previousMonthTotalSpent: moneySchema,
+    monthlyIncome: moneySchema,
+    plannedSavingsPercent: z.number().nullable()   // (income - monthlyBudget) / income, as Origin computes it
+  }).strict(),
   categories: z.array(z.object({
     categoryId: id,
+    categoryName: z.string(),
+    groupName: z.string().nullable(),
     planned: moneySchema,
-    spent: moneySchema
+    spent: moneySchema,
+    remaining: moneySchema,
+    percentUsed: z.number().nullable(),
+    overBudget: z.boolean(),
+    previousMonthSpent: moneySchema,
+    text: z.string()                        // e.g. "Groceries: $412.50 of $600.00 (69%), $187.50 left"
+  }).strict()),
+  groups: z.array(z.object({
+    groupId: id,
+    groupName: z.string(),
+    spent: moneySchema,
+    previousMonthSpent: moneySchema
   }).strict())
 }).strict();
 export const statusOutput = z.object({

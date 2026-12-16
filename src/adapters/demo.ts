@@ -48,14 +48,29 @@ export class DemoAdapter implements FinanceAdapter {
   }
   async listCategories() { return { meta: meta(), categories: structuredClone(categories) }; }
   async getBudgetSummary(query: BudgetQuery) {
-    const knownMonth = query.month === "2026-01";
+    const month = query.month ?? "2026-01";
+    const knownMonth = month === "2026-01";
+    const zero = usd("0");
     return {
       meta: { ...meta(), warnings: [...meta().warnings, ...(knownMonth ? [] : ["No demo budget exists for this month."])] },
-      month: query.month,
+      month,
+      summary: knownMonth ? {
+        text: "2026-01: spent $76.00 of a $550.00 monthly budget ($76.00 in budgeted categories, $0.00 elsewhere), $474.00 left. Last month: $0.00.",
+        monthlyBudget: usd("55000"), assignedToCategories: usd("55000"), unassigned: zero,
+        spentInBudgetedCategories: usd("7600"), spentInUnbudgetedCategories: zero, totalSpent: usd("7600"),
+        remaining: usd("47400"), previousMonthTotalSpent: zero, monthlyIncome: zero, plannedSavingsPercent: null
+      } : {
+        text: `${month}: no demo budget.`, monthlyBudget: zero, assignedToCategories: zero, unassigned: zero,
+        spentInBudgetedCategories: zero, spentInUnbudgetedCategories: zero, totalSpent: zero, remaining: zero,
+        previousMonthTotalSpent: zero, monthlyIncome: zero, plannedSavingsPercent: null
+      },
       categories: knownMonth ? [
-        { categoryId: "demo-groceries", planned: usd("40000"), spent: usd("5200") },
-        { categoryId: "demo-dining", planned: usd("15000"), spent: usd("2400") }
-      ] : []
+        { categoryId: "demo-dining", categoryName: "Dining", groupName: "Food", planned: usd("15000"), spent: usd("2400"),
+          remaining: usd("12600"), percentUsed: 16, overBudget: false, previousMonthSpent: zero, text: "Dining: $24.00 of $150.00 (16%), $126.00 left" },
+        { categoryId: "demo-groceries", categoryName: "Groceries", groupName: "Food", planned: usd("40000"), spent: usd("5200"),
+          remaining: usd("34800"), percentUsed: 13, overBudget: false, previousMonthSpent: zero, text: "Groceries: $52.00 of $400.00 (13%), $348.00 left" }
+      ] : [],
+      groups: knownMonth ? [{ groupId: "demo-food", groupName: "Food", spent: usd("7600"), previousMonthSpent: zero }] : []
     };
   }
   async getConnectionStatus() {

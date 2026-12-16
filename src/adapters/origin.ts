@@ -68,7 +68,8 @@ const upstreamCategoryDetail = z.looseObject({
 const upstreamSettings = z.looseObject({
   expenseCategories: z.record(z.string(), upstreamCategoryDetail).nullish(),
   incomeCategories: z.record(z.string(), upstreamCategoryDetail).nullish(),
-  transferCategories: z.record(z.string(), upstreamCategoryDetail).nullish()
+  transferCategories: z.record(z.string(), upstreamCategoryDetail).nullish(),
+  expenseCategoryGroups: z.array(z.looseObject({ id: z.string(), title: z.string(), categoryIds: z.array(z.string()).default([]) })).nullish()
 });
 const upstreamRules = z.array(z.looseObject({
   id: z.string(),
@@ -78,12 +79,24 @@ const upstreamRules = z.array(z.looseObject({
   conditionsSummary: z.string().nullish(),
   matchCount: z.number().int().nullish()
 }));
+// /v2/budget-expenses-overview. Spending amounts are negative for money out. Checked against live data:
+// totalBudget = sum of category budgets; unsetBudget = monthlyBudget - totalBudget;
+// savingsPercentage = 100 * (monthlyIncome - monthlyBudget) / monthlyIncome;
+// groups' spending = budgeted categories' spending + unsetBudgetExpenses.
+const comparison = z.looseObject({ currentMonthAmount: num, previousMonthAmount: num.nullish() });
 const upstreamBudget = z.looseObject({
   categoriesBreakdown: z.array(z.looseObject({
     detailedCategory: z.string(),
     budget: num.nullable(),
-    comparison: z.looseObject({ currentMonthAmount: num })
-  }))
+    comparison
+  })),
+  groupsBreakdown: z.array(z.looseObject({ categoryGroupId: z.string(), comparison })).default([]),
+  unsetBudgetExpenses: comparison.nullish(),
+  totalBudget: num.nullish(),
+  monthlyBudget: num.nullish(),
+  unsetBudget: num.nullish(),
+  monthlyIncome: num.nullish(),
+  savingsPercentage: num.nullish()
 });
 
 function parse<S extends z.ZodType>(schema: S, value: unknown): z.infer<S> {
@@ -96,6 +109,16 @@ function parse<S extends z.ZodType>(schema: S, value: unknown): z.infer<S> {
 // Mapping helpers
 // ---------------------------------------------------------------------------
 /** Origin sends decimal major units (dollars) as JSON numbers. */
+/** Signed dollars to the money shape (keeps the sign of `major`). */
+function signedMoney(major: number) {
+  const minor = Math.round(major * 100);
+  if (!Number.isSafeInteger(minor)) throw new ConnectorError("INVALID_RESPONSE");
+  return { minorUnits: String(minor === 0 ? 0 : minor), currency: "USD", fractionDigits: 2 };
+}
+const usdText = (major: number) => `${major < 0 ? "-" : ""}$${Math.abs(major).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const round2 = (n: number) => Math.round(n * 100) / 100;
+const currentMonth = () => new Date().toISOString().slice(0, 7);
+
 function money(major: number, sign: 1 | -1, currency = "USD") {
   const minor = Math.round(Math.abs(major) * 100);
   if (!Number.isSafeInteger(minor)) throw new ConnectorError("INVALID_RESPONSE");
@@ -156,7 +179,7 @@ const meta = (warnings: string[] = []) => ({
 export class OriginAdapter implements FinanceAdapter {
   readonly mode = "live" as const;
   private memberId: string | null = null;
-  private categoryCache: { at: number; map: Map<string, CategoryInfo> } | null = null;
+  private categoryCache: { at: number; map: Map<string, CategoryInfo>; groups: Map<string, { name: string; categoryIds: string[] }> } | null = null;
   private accountNameCache: { at: number; map: Map<string, string> } | null = null;
 
   constructor(
@@ -175,8 +198,14 @@ export class OriginAdapter implements FinanceAdapter {
       for (const c of Object.values(group ?? {})) map.set(c.id, { name: clip(c.label, 100), primary, archived: !!c.isArchived });
     }
     if (!map.size) throw new ConnectorError("INVALID_RESPONSE");
-    this.categoryCache = { at: Date.now(), map };
+    const groups = new Map((raw.expenseCategoryGroups ?? []).map((g) => [g.id, { name: clip(g.title, 100), categoryIds: g.categoryIds }]));
+    this.categoryCache = { at: Date.now(), map, groups };
     return map;
+  }
+
+  private async categoryGroups() {
+    await this.categories();
+    return this.categoryCache?.groups ?? new Map<string, { name: string; categoryIds: string[] }>();
   }
 
   private async accountNames(): Promise<Map<string, string>> {
@@ -555,17 +584,66 @@ export class OriginAdapter implements FinanceAdapter {
   }
 
   async getBudgetSummary(query: BudgetQuery): Promise<BudgetResult> {
-    const raw = parse(upstreamBudget, await this.transport.read("budgetOverview", monthRange(query.month)));
+    const month = query.month ?? currentMonth();
+    const [raw, cats, groups] = await Promise.all([
+      this.transport.read("budgetOverview", monthRange(month)).then((r) => parse(upstreamBudget, r)),
+      this.categories(), this.categoryGroups()
+    ]);
+    const groupOf = new Map<string, string>();
+    for (const g of groups.values()) for (const id of g.categoryIds) groupOf.set(id, g.name);
+    const out = (v: number | null | undefined) => round2(-(v ?? 0));          // upstream: money out is negative
+
     const categories = raw.categoriesBreakdown
       .filter((c) => c.budget !== null)
-      .map((c) => ({
-        categoryId: clip(c.detailedCategory, 128),
-        planned: money(c.budget as number, 1),
-        spent: money(c.comparison.currentMonthAmount, 1)
-      }));
+      .map((c) => {
+        const planned = round2(c.budget as number), spent = out(c.comparison.currentMonthAmount);
+        const remaining = round2(planned - spent);
+        const percentUsed = planned > 0 ? Math.round((spent / planned) * 1000) / 10 : null;
+        const name = cats.get(c.detailedCategory)?.name ?? "Unknown category";
+        return {
+          categoryId: clip(c.detailedCategory, 128), categoryName: name, groupName: groupOf.get(c.detailedCategory) ?? null,
+          planned: signedMoney(planned), spent: signedMoney(spent), remaining: signedMoney(remaining),
+          percentUsed, overBudget: spent > planned, previousMonthSpent: signedMoney(out(c.comparison.previousMonthAmount)),
+          text: `${name}: ${usdText(spent)} of ${usdText(planned)}${percentUsed === null ? "" : ` (${percentUsed}%)`}, ` +
+            (remaining >= 0 ? `${usdText(remaining)} left` : `${usdText(-remaining)} over`),
+          _sort: percentUsed ?? -1
+        };
+      })
+      .sort((a, b) => b._sort - a._sort)
+      .map(({ _sort, ...c }) => c);
+
+    const budgetedSpent = round2(raw.categoriesBreakdown.filter((c) => c.budget !== null).reduce((n, c) => n + out(c.comparison.currentMonthAmount), 0));
+    const unbudgetedSpent = out(raw.unsetBudgetExpenses?.currentMonthAmount);
+    const totalSpent = round2(budgetedSpent + unbudgetedSpent);
+    const prevTotal = round2(raw.groupsBreakdown.reduce((n, g) => n + out(g.comparison.previousMonthAmount), 0));
+    const monthlyBudget = round2(raw.monthlyBudget ?? 0), assigned = round2(raw.totalBudget ?? 0);
+    const remaining = round2(monthlyBudget - totalSpent);
+    const income = round2(raw.monthlyIncome ?? 0);
+    const unknown = categories.filter((c) => c.categoryName === "Unknown category").length;
     return {
-      meta: meta(categories.length ? [] : ["No category budgets are set for this month."]),
-      month: query.month, categories
+      meta: meta([
+        ...(categories.length ? [] : ["No category budgets are set for this month."]),
+        ...(unknown ? [`${unknown} budgeted categor${unknown === 1 ? "y has" : "ies have"} no name in Origin's settings.`] : []),
+        ...(month === currentMonth() ? ["The month is still in progress: spending so far."] : [])
+      ]),
+      month,
+      summary: {
+        text: `${month}: spent ${usdText(totalSpent)} of a ${usdText(monthlyBudget)} monthly budget ` +
+          `(${usdText(budgetedSpent)} in budgeted categories, ${usdText(unbudgetedSpent)} elsewhere), ` +
+          (remaining >= 0 ? `${usdText(remaining)} left` : `${usdText(-remaining)} over`) +
+          `. Last month: ${usdText(prevTotal)}.`,
+        monthlyBudget: signedMoney(monthlyBudget), assignedToCategories: signedMoney(assigned),
+        unassigned: signedMoney(round2(raw.unsetBudget ?? monthlyBudget - assigned)),
+        spentInBudgetedCategories: signedMoney(budgetedSpent), spentInUnbudgetedCategories: signedMoney(unbudgetedSpent),
+        totalSpent: signedMoney(totalSpent), remaining: signedMoney(remaining),
+        previousMonthTotalSpent: signedMoney(prevTotal), monthlyIncome: signedMoney(income),
+        plannedSavingsPercent: raw.savingsPercentage == null ? null : Math.round(raw.savingsPercentage * 10) / 10
+      },
+      categories,
+      groups: raw.groupsBreakdown.map((g) => ({
+        groupId: clip(g.categoryGroupId, 128), groupName: groups.get(g.categoryGroupId)?.name ?? "Other",
+        spent: signedMoney(out(g.comparison.currentMonthAmount)), previousMonthSpent: signedMoney(out(g.comparison.previousMonthAmount))
+      })).sort((a, b) => Number(b.spent.minorUnits) - Number(a.spent.minorUnits))
     };
   }
 
