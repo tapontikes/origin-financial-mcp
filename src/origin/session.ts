@@ -12,7 +12,8 @@ export const sessionSchema = z.object({
   refreshToken: z.string().min(20).max(8192),
   username: z.string().max(256).nullable(),
   deviceKey: z.string().max(256).nullable(),
-  memberId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).nullable()
+  memberId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).nullable(),
+  signedInAt: z.string().max(40).nullable().optional()   // when `login` stored it; sessions predating this field omit it
 }).strict();
 export type Session = z.infer<typeof sessionSchema>;
 

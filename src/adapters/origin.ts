@@ -2,7 +2,7 @@ import { z } from "zod";
 import type {
   FinanceAdapter, AccountsResult, TransactionsResult, CategoriesResult, BudgetResult,
   ConnectionStatus, TransactionQuery, BudgetQuery, ReviewQuery, MerchantHistoryQuery,
-  UpdateTransactionsInput, CreateRuleInput
+  UpdateTransactionsInput, CreateRuleInput, spendingInput, recategorizeMatchingInput
 } from "../contracts.js";
 import { ConnectorError } from "../errors.js";
 import { CognitoCredentialProvider } from "../origin/cognito.js";
@@ -113,7 +113,34 @@ function parse<S extends z.ZodType>(schema: S, value: unknown): z.infer<S> {
 function signedMoney(major: number) {
   const minor = Math.round(major * 100);
   if (!Number.isSafeInteger(minor)) throw new ConnectorError("INVALID_RESPONSE");
-  return { minorUnits: String(minor === 0 ? 0 : minor), currency: "USD", fractionDigits: 2 };
+  return { minorUnits: String(minor === 0 ? 0 : minor), currency: "USD", fractionDigits: 2, text: usdText(minor / 100) };
+}
+const moneyText = (minor: number, code: string) => code === "USD" ? usdText(minor / 100)
+  : `${minor < 0 ? "-" : ""}${code} ${(Math.abs(minor) / 100).toFixed(2)}`;
+const fromMinor = (minor: number) => ({ minorUnits: String(minor === 0 ? 0 : minor), currency: "USD", fractionDigits: 2, text: moneyText(minor, "USD") });
+const pct = (part: number, whole: number) => whole ? Math.round((part / whole) * 1000) / 10 : null;
+const addDays = (iso: string, days: number) => new Date(Date.parse(`${iso}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+const today = () => new Date().toISOString().slice(0, 10);
+/** The period just before [start, end]: whole calendar months if the range is whole months, else the same number of days. */
+function previousPeriod(start: string, end: string) {
+  const isLastDay = (d: string) => addDays(d, 1).endsWith("-01");
+  if (start.endsWith("-01") && isLastDay(end)) {
+    const [sy, sm] = start.split("-").map(Number) as [number, number];
+    const [ey, em] = end.split("-").map(Number) as [number, number];
+    const months = (ey - sy) * 12 + (em - sm) + 1;
+    const first = new Date(Date.UTC(sy, sm - 1 - months, 1)).toISOString().slice(0, 10);
+    return { startDate: first, endDate: addDays(start, -1) };
+  }
+  if (start.endsWith("-01") && start.slice(0, 7) === end.slice(0, 7)) {
+    // month to date: the same days of the previous month (clamped to its length)
+    const [y, m] = start.split("-").map(Number) as [number, number];
+    const prevFirst = new Date(Date.UTC(y, m - 2, 1)).toISOString().slice(0, 10);
+    const prevLast = addDays(start, -1);
+    const sameDay = `${prevFirst.slice(0, 8)}${end.slice(8)}`;
+    return { startDate: prevFirst, endDate: sameDay > prevLast ? prevLast : sameDay };
+  }
+  const days = Math.round((Date.parse(end) - Date.parse(start)) / 86_400_000) + 1;
+  return { startDate: addDays(start, -days), endDate: addDays(start, -1) };
 }
 const usdText = (major: number) => `${major < 0 ? "-" : ""}$${Math.abs(major).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -124,7 +151,7 @@ function money(major: number, sign: 1 | -1, currency = "USD") {
   if (!Number.isSafeInteger(minor)) throw new ConnectorError("INVALID_RESPONSE");
   const signed = minor === 0 ? 0 : sign * minor;
   const code = /^[A-Z]{3}$/.test(currency) ? currency : "USD";
-  return { minorUnits: String(signed), currency: code, fractionDigits: 2 };
+  return { minorUnits: String(signed), currency: code, fractionDigits: 2, text: moneyText(signed, code) };
 }
 const dateOnly = (value: string | null | undefined) => {
   const d = value?.slice(0, 10);
@@ -365,7 +392,7 @@ export class OriginAdapter implements FinanceAdapter {
       .slice(0, query.limit)
       .map((g) => ({
         merchant: g.merchant, matchField: g.matchField, count: g.count,
-        total: { minorUnits: String(g.totalMinor), currency: "USD", fractionDigits: 2 },
+        total: fromMinor(g.totalMinor),
         lastDate: g.lastDate, pendingReview: g.pendingReview,
         categories: [...g.categories].sort((a, b) => b[1] - a[1]).map(([id, count]) => ({
           categoryId: id || null, categoryName: id ? cats.get(id)?.name ?? null : null, count
@@ -647,11 +674,182 @@ export class OriginAdapter implements FinanceAdapter {
     };
   }
 
+  /** Visit every live (not deleted, not canceled) transaction in a date range, newest first. */
+  private async scan(startDate: string, endDate: string, visit: (t: UpstreamTransaction) => void, maxPages = 60) {
+    let page = 1, totalPages = 1, scanned = 0;
+    do {
+      const raw = parse(upstreamTransactionPage, await this.transport.read("transactions", {
+        start_date: startDate, end_date: endDate, page, page_size: 100, deletion_status: "only_undeleted", include_recurrence_details: false
+      }));
+      totalPages = raw.totalPages;
+      for (const t of raw.data) {
+        if (t.deletedBy || (t.status !== "completed" && t.status !== "pending")) continue;
+        scanned++;
+        visit(t);
+      }
+      page++;
+    } while (page <= totalPages && page <= maxPages);
+    return { scanned, truncated: totalPages > maxPages };
+  }
+
+  async getSpendingBreakdown(input: z.infer<typeof spendingInput>) {
+    const [cats, groups, accounts] = await Promise.all([this.categories(), this.categoryGroups(), this.accountNames()]);
+    const groupOf = new Map<string, { id: string; name: string }>();
+    for (const [gid, g] of groups) for (const cid of g.categoryIds) groupOf.set(cid, { id: gid, name: g.name });
+
+    // value in cents: positive = money out (expense) or money in (income); null = not counted
+    const valueOf = (t: UpstreamTransaction): number | null => {
+      if (t.status === "pending" && !input.includePending) return null;
+      const primary = t.category?.primary ?? null;
+      if (primary === "transfer") return null;
+      const signed = Number(money(t.amount, t.type === "withdrawal" ? -1 : 1).minorUnits);
+      if (input.kind === "expense") return primary === "expense" || (primary === null && t.type === "withdrawal") ? -signed : null;
+      return primary === "income" ? signed : null;
+    };
+    const keyOf = (t: UpstreamTransaction): { key: string | null; name: string } => {
+      const cid = t.category?.detailed || null;
+      switch (input.groupBy) {
+        case "category": return { key: cid, name: cid ? cats.get(cid)?.name ?? "Unknown category" : "Uncategorized" };
+        case "group": { const g = cid ? groupOf.get(cid) : undefined; return g ? { key: g.id, name: g.name } : { key: null, name: cid ? "Ungrouped" : "Uncategorized" }; }
+        case "account": return { key: t.accountId, name: accounts.get(t.accountId) ?? "Unknown account" };
+        case "merchant": { const m = merchantKey(t); return { key: m.display, name: m.display }; }
+      }
+    };
+    const tally = async (start: string, end: string) => {
+      const rows = new Map<string, { key: string | null; name: string; cents: number; count: number }>();
+      let total = 0, count = 0;
+      const r = await this.scan(start, end, (t) => {
+        const v = valueOf(t);
+        if (v === null) return;
+        const k = keyOf(t);
+        const id = (k.key ?? "") + "\u0000" + k.name;
+        const row = rows.get(id) ?? { key: k.key, name: k.name, cents: 0, count: 0 };
+        row.cents += v; row.count++; rows.set(id, row);
+        total += v; count++;
+      });
+      return { rows, total, count, truncated: r.truncated };
+    };
+
+    const prev = input.compareToPrevious ? previousPeriod(input.startDate, input.endDate) : null;
+    const [cur, before] = await Promise.all([tally(input.startDate, input.endDate), prev ? tally(prev.startDate, prev.endDate) : Promise.resolve(null)]);
+    const prevByName = new Map([...(before?.rows.values() ?? [])].map((r) => [(r.key ?? "") + "\u0000" + r.name, r.cents]));
+    const verb = input.kind === "expense" ? "spent" : "received";
+
+    const all = [...cur.rows.entries()].sort((a, b) => b[1].cents - a[1].cents);
+    const rows = all.slice(0, input.limit).map(([id, r]) => {
+      const p = before ? prevByName.get(id) ?? 0 : null;
+      const change = p === null || p === 0 ? null : Math.round(((r.cents - p) / Math.abs(p)) * 1000) / 10;
+      const share = pct(r.cents, cur.total);
+      return {
+        key: r.key, name: clip(r.name, 300), amount: fromMinor(r.cents), count: r.count, sharePercent: share,
+        previousAmount: p === null ? null : fromMinor(p), changePercent: change,
+        text: `${r.name}: ${moneyText(r.cents, "USD")}` + (share === null ? "" : ` (${share}%)`) + `, ${r.count} transaction(s)` +
+          (p === null ? "" : p === 0 ? ", none in the previous period" : `, ${change! >= 0 ? "+" : ""}${change}% vs previous (${moneyText(p, "USD")})`)
+      };
+    });
+    const totalChange = before && before.total ? Math.round(((cur.total - before.total) / Math.abs(before.total)) * 1000) / 10 : null;
+    const warnings = [
+      ...(cur.truncated || before?.truncated ? ["Only the newest 6,000 transactions of a period were counted. Narrow the date range."] : []),
+      ...(input.endDate >= today() ? ["The period includes today or later: totals are so far."] : [])
+    ];
+    return {
+      meta: meta(warnings),
+      period: { startDate: input.startDate, endDate: input.endDate }, previousPeriod: prev,
+      groupBy: input.groupBy, kind: input.kind,
+      text: `${input.startDate} to ${input.endDate}: ${verb} ${moneyText(cur.total, "USD")} in ${cur.count} transaction(s)` +
+        (before ? ` (previous period ${moneyText(before.total, "USD")}${totalChange === null ? "" : `, ${totalChange >= 0 ? "+" : ""}${totalChange}%`})` : "") +
+        (rows.length ? `. Largest: ${rows.slice(0, 3).map((r) => `${r.name} ${r.amount.text}`).join(", ")}.` : "."),
+      total: fromMinor(cur.total), previousTotal: before ? fromMinor(before.total) : null,
+      transactionCount: cur.count, rows, otherRows: Math.max(0, all.length - rows.length)
+    };
+  }
+
+  async recategorizeMatching(input: z.infer<typeof recategorizeMatchingInput>) {
+    const cats = await this.categories();
+    const target = cats.get(input.categoryId);
+    if (!target || target.archived) throw new ConnectorError("UNKNOWN_CATEGORY");
+    const endDate = input.endDate ?? today();
+    const startDate = input.startDate ?? addDays(endDate, -365);
+    const needle = input.value.trim().toLowerCase();
+    const matches = (t: UpstreamTransaction) => {
+      const hay = ((input.matchField === "vendor" ? t.vendor : t.description) ?? "").trim().toLowerCase();
+      return input.operator === "equal" ? hay === needle : hay.includes(needle);
+    };
+    type Row = { t: UpstreamTransaction; outcome: "will_change" | "already_in_category" | "skipped_manually_edited" | "skipped_transfer"; reviewOnly: boolean };
+    const found: Row[] = [];
+    const r = await this.scan(startDate, endDate, (t) => {
+      if (input.accountId && t.accountId !== input.accountId) return;
+      if (!matches(t)) return;
+      const current = t.category?.detailed ?? null;
+      if (input.onlyFromCategoryId && current !== input.onlyFromCategoryId) return;
+      if (current === input.categoryId) {
+        const needsReview = input.markReviewed && t.reviewStatus === "pending";
+        found.push({ t, outcome: needsReview ? "will_change" : "already_in_category", reviewOnly: needsReview });
+      } else if (t.category?.primary === "transfer" && target.primary !== "transfer" && !input.includeTransfers) {
+        found.push({ t, outcome: "skipped_transfer", reviewOnly: false });
+      } else if (t.isEdited && !input.includeManuallyEdited) found.push({ t, outcome: "skipped_manually_edited", reviewOnly: false });
+      else found.push({ t, outcome: "will_change", reviewOnly: false });
+    }, 40);
+    const MAX = 500;
+    const todo = found.filter((f) => f.outcome === "will_change");
+    const warnings = [
+      ...(r.truncated ? ["Only the newest 4,000 transactions in the range were checked. Narrow the dates for full coverage."] : []),
+      ...(todo.length > MAX ? [`${todo.length} transactions match; only the newest ${MAX} are handled per call. Run it again for the rest.`] : [])
+    ];
+    const handled = todo.slice(0, MAX);
+    const outcome = new Map<string, { outcome: "changed" | "failed"; error: string | null }>();
+    let batchId: string | null = null;
+    if (input.apply && handled.length) {
+      batchId = newBatchId();
+      for (let i = 0; i < handled.length; i += 100) {
+        const res = await this.updateTransactions({
+          updates: handled.slice(i, i + 100).map((f) => f.reviewOnly
+            ? { transactionId: f.t.id, markReviewed: true }
+            : { transactionId: f.t.id, categoryId: input.categoryId, ...(input.markReviewed && { markReviewed: true }) }),
+          note: input.note ?? `recategorize ${input.matchField} ${input.operator} "${clip(input.value, 60)}" -> ${target.name}`
+        }, { batchId });
+        for (const x of res.results) outcome.set(x.transactionId, { outcome: x.ok ? "changed" : "failed", error: x.error });
+      }
+    }
+    const changed = [...outcome.values()].filter((o) => o.outcome === "changed").length;
+    const failed = [...outcome.values()].filter((o) => o.outcome === "failed").length;
+    const already = found.filter((f) => f.outcome === "already_in_category").length;
+    const skipped = found.filter((f) => f.outcome === "skipped_manually_edited").length;
+    const transfers = found.filter((f) => f.outcome === "skipped_transfer").length;
+    const transferNote = transfers ? ` ${transfers} transfer(s) were left alone (includeTransfers to change them).` : "";
+    const show = [...(input.apply ? handled : todo), ...found.filter((f) => f.outcome !== "will_change")].slice(0, 100);
+    const describe = `${input.matchField} ${input.operator} "${input.value}" from ${startDate} to ${endDate}`;
+    return {
+      meta: meta([...warnings, ...(show.length < found.length ? [`Listing ${show.length} of ${found.length} matches.`] : [])]),
+      applied: input.apply, batchId,
+      text: input.apply
+        ? `Changed ${changed} transaction(s) to ${target.name}${failed ? `, ${failed} failed` : ""} (${describe}). ${already} were already there, ${skipped} hand-edited ones were skipped.${transferNote}` +
+          (batchId ? ` Undo with revert_changes batchId ${batchId}.` : "")
+        : `Preview: ${todo.length} transaction(s) would change to ${target.name} (${describe}). ${already} are already there, ${skipped} hand-edited ones would be skipped.${transferNote} Nothing was changed; call again with apply: true.`,
+      matched: found.length, toChange: todo.length, alreadyInCategory: already, skippedManuallyEdited: skipped, skippedTransfers: transfers, changed, failed,
+      transactions: show.map((f) => {
+        const o = outcome.get(f.t.id);
+        const cid = f.t.category?.detailed ?? null;
+        return {
+          transactionId: f.t.id, date: dateOnly(f.t.date) ?? "1970-01-01",
+          description: clip(f.t.title || f.t.description || "", 300), merchant: f.t.vendor ? clip(f.t.vendor, 300) : null,
+          amount: money(f.t.amount, f.t.type === "withdrawal" ? -1 : 1),
+          fromCategory: cid ? cats.get(cid)?.name ?? null : null,
+          outcome: o ? o.outcome : f.outcome, error: o?.error ?? null
+        };
+      })
+    };
+  }
+
   async getConnectionStatus(): Promise<ConnectionStatus> {
     try {
       await this.credentials.getIdToken();
+      const session = await this.credentials.getSession();
+      const days = session.signedInAt ? Math.floor((Date.now() - Date.parse(session.signedInAt)) / 86_400_000) : null;
       return { mode: this.mode, liveReady: true, credentials: "configured", upstreamChecked: true,
-        message: "Signed in: the stored Origin session produced a valid ID token." };
+        message: "Signed in: the stored Origin session produced a valid ID token." +
+          (days === null ? "" : ` The session was created ${days} day(s) ago.`),
+        signedInAt: session.signedInAt ?? null, lastSuccessfulRefreshAt: this.credentials.lastRefreshOkAt };
     } catch (error) {
       const code = error instanceof ConnectorError ? error.code : "INTERNAL_ERROR";
       return { mode: this.mode, liveReady: false,

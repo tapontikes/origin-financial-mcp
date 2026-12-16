@@ -30,11 +30,17 @@ export class CognitoCredentialProvider implements CredentialProvider {
 
   constructor(private readonly fetcher: typeof fetch = fetch) {}
 
+  /** When a refresh last succeeded (ISO), for status reporting. */
+  lastRefreshOkAt: string | null = null;
+
   async getSession(): Promise<Session> {
     this.session ??= await loadSession();
     if (!this.session) throw new ConnectorError("NOT_SIGNED_IN");
     return this.session;
   }
+
+  /** Re-read the session file on the next call (e.g. after a re-login replaced it). */
+  reloadSession(): void { this.session = null; this.invalidate(); }
 
   async getIdToken(): Promise<string> {
     if (this.idToken && Date.now() < this.expiresAt - refreshMarginMs) return this.idToken;
@@ -68,7 +74,10 @@ export class CognitoCredentialProvider implements CredentialProvider {
       { AuthenticationResult?: { IdToken?: string; ExpiresIn?: number; RefreshToken?: string }; __type?: string } | null;
     if (!response.ok) {
       const type = body?.__type ?? "";
-      if (/NotAuthorized|UserNotFound|InvalidParameter|PasswordResetRequired/.test(type)) throw new ConnectorError("REAUTH_REQUIRED");
+      if (/NotAuthorized|UserNotFound|InvalidParameter|PasswordResetRequired/.test(type)) {
+        this.session = null;            // a re-login may replace the file: read it again next time, no restart needed
+        throw new ConnectorError("REAUTH_REQUIRED");
+      }
       if (/TooManyRequests|LimitExceeded/.test(type)) throw new ConnectorError("RATE_LIMITED");
       throw new ConnectorError("UPSTREAM_ERROR");
     }
@@ -77,6 +86,7 @@ export class CognitoCredentialProvider implements CredentialProvider {
     const exp = decodeJwtClaims(result.IdToken).exp;
     this.expiresAt = typeof exp === "number" ? exp * 1000 : Date.now() + (result.ExpiresIn ?? 3600) * 1000;
     this.idToken = result.IdToken;
+    this.lastRefreshOkAt = new Date().toISOString();
     if (result.RefreshToken && result.RefreshToken !== session.refreshToken) {
       this.session = { ...session, refreshToken: result.RefreshToken };
       await saveSession(this.session);

@@ -6,7 +6,8 @@ import {
   categoriesOutput, budgetOutput, statusOutput, reviewInput, reviewOutput,
   merchantHistoryInput, merchantHistoryOutput, rulesOutput,
   updateTransactionsInput, updateTransactionsOutput, createRuleInput, createRuleOutput,
-  deleteRuleInput, deleteRuleOutput, changeHistoryInput, changeHistoryOutput, revertInput, revertOutput
+  deleteRuleInput, deleteRuleOutput, changeHistoryInput, changeHistoryOutput, revertInput, revertOutput,
+  spendingInput, spendingOutput, recategorizeMatchingInput, recategorizeMatchingOutput
 } from "./contracts.js";
 import { publicError } from "./errors.js";
 
@@ -61,6 +62,13 @@ export function createServer(adapter: FinanceAdapter) {
       inputSchema: merchantHistoryInput, outputSchema: merchantHistoryOutput, annotations
     }, (q) => result(merchantHistoryOutput, () => fn(q)));
   }
+  if (adapter.getSpendingBreakdown) {
+    const fn = adapter.getSpendingBreakdown.bind(adapter);
+    server.registerTool("get_spending_breakdown", {
+      description: "Where the money went (or came from) over any date range up to a year: totals grouped by category, merchant, category group or account, each with share of total, transaction count, and change vs the same-length period before. Covers every category, budgeted or not; transfers are never counted. Amounts are positive; each row and the whole result have a readable `text` line.",
+      inputSchema: spendingInput, outputSchema: spendingOutput, annotations
+    }, (q) => result(spendingOutput, () => fn(q)));
+  }
   if (adapter.listRules) {
     const fn = adapter.listRules.bind(adapter);
     server.registerTool("list_rules", {
@@ -84,7 +92,7 @@ export function createServer(adapter: FinanceAdapter) {
       inputSchema: updateTransactionsInput, outputSchema: updateTransactionsOutput, annotations: writeAnnotations
     }, (q) => result(updateTransactionsOutput, () => update(q)));
     server.registerTool("create_category_rule", {
-      description: "WRITES TO ORIGIN. Create an auto-categorization rule: when merchant (vendor) or bank description equals/contains a value (optionally on one account), set the category, optionally mark reviewed and rename the merchant. Origin may also apply it to past matching transactions. Only call after the user approved the exact rule; check list_rules first.",
+      description: "WRITES TO ORIGIN. Create an auto-categorization rule: when merchant (vendor) or bank description equals/contains a value (optionally on one account), set the category, optionally mark reviewed and rename the merchant. Rules only affect NEW transactions; use recategorize_matching with the same match to fix past ones. Only call after the user approved the exact rule; check list_rules first.",
       inputSchema: createRuleInput, outputSchema: createRuleOutput,
       annotations: { ...writeAnnotations, idempotentHint: false }
     }, (q) => result(createRuleOutput, () => rule(q)));
@@ -95,6 +103,14 @@ export function createServer(adapter: FinanceAdapter) {
         inputSchema: deleteRuleInput, outputSchema: deleteRuleOutput,
         annotations: { ...writeAnnotations, destructiveHint: true }
       }, (q) => result(deleteRuleOutput, () => del(q)));
+    }
+    if (adapter.recategorizeMatching) {
+      const recat = adapter.recategorizeMatching.bind(adapter);
+      server.registerTool("recategorize_matching", {
+        description: "Fix PAST transactions in bulk: find every transaction whose merchant (vendor) or bank description equals/contains a value (case-insensitive) in a date range (default: the last year) and set one category, marking them reviewed. Hand-edited transactions are skipped unless includeManuallyEdited. apply=false (default) only previews and changes nothing; WRITES TO ORIGIN only with apply=true, which should follow the user's approval of the preview. Changes are journaled; undo with revert_changes and the returned batchId. Pairs with create_category_rule (same match fields) for future transactions.",
+        inputSchema: recategorizeMatchingInput, outputSchema: recategorizeMatchingOutput,
+        annotations: { ...writeAnnotations, idempotentHint: true }
+      }, (q) => result(recategorizeMatchingOutput, () => recat(q)));
     }
     if (adapter.revertChanges) {
       const revert = adapter.revertChanges.bind(adapter);

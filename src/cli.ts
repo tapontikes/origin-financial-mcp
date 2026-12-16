@@ -52,7 +52,8 @@ ${browserSnippet}
     refreshToken: parsed.refreshToken,
     username: typeof parsed.username === "string" ? parsed.username : null,
     deviceKey: typeof parsed.deviceKey === "string" ? parsed.deviceKey : null,
-    memberId: memberId ?? existing?.memberId ?? null
+    memberId: memberId ?? existing?.memberId ?? null,
+    signedInAt: new Date().toISOString()
   };
   await saveSession(session);
   const provider = new CognitoCredentialProvider();
@@ -85,10 +86,23 @@ async function main() {
     const token = process.env.ORIGIN_MCP_HTTP_TOKEN ?? "";
     const credentials = new CognitoCredentialProvider();
     const adapter = new OriginAdapter(credentials, new OriginReadTransport(credentials, fetch, allowWrites));
+    // Check the Origin sign-in now and every 6 hours, so an expired session shows up in the logs and /healthz
+    // before someone asks for data. A re-login only has to replace session.json; no restart is needed.
+    let health: { signedIn: boolean; checkedAt: string | null; signedInAt: string | null; message: string } =
+      { signedIn: false, checkedAt: null, signedInAt: null, message: "not checked yet" };
+    const check = async () => {
+      const s = await adapter.getConnectionStatus();
+      const was = health.signedIn;
+      health = { signedIn: s.liveReady, checkedAt: new Date().toISOString(), signedInAt: s.signedInAt ?? null, message: s.message };
+      if (!s.liveReady || !was) process.stderr.write(`[${health.checkedAt}] Origin sign-in ${s.liveReady ? "OK" : "FAILED"}: ${s.message}\n`);
+      if (!s.liveReady) credentials.reloadSession();
+    };
+    void check();
+    setInterval(() => void check(), 6 * 3600_000).unref();
     const http = serveHttp(adapter, {
       host: process.env.ORIGIN_MCP_HTTP_HOST ?? "127.0.0.1",
       port: Number(process.env.ORIGIN_MCP_HTTP_PORT ?? 8080),
-      token
+      token, health: () => health
     });
     for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => http.close(() => process.exit(0)));
     return;

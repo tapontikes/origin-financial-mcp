@@ -56,10 +56,14 @@ Other MCP clients can adapt [examples/mcp-client.json](examples/mcp-client.json)
 | `list_accounts` | None | Account aliases, types, signed balances |
 | `list_transactions` | Required inclusive dates; optional account, category, status, page, page size | One page and pagination metadata |
 | `list_categories` | None | Category IDs and labels |
-| `get_budget_summary` | `month`, such as `2026-01` | Planned and spent amounts by category |
-| `get_connection_status` | None | Local readiness, mode, and whether upstream was checked |
+| `get_budget_summary` | optional `month` (default: this month) | Each budgeted category by name with planned, spent, remaining, % used and last month; totals incl. unbudgeted spending, income, planned savings; per-group spending |
+| `get_connection_status` | None | Sign-in state, when the session was created, last successful refresh |
+| `get_spending_breakdown` (live) | dates, `groupBy` category / merchant / group / account, `kind` expense / income | Totals with share, count and change vs the previous period (whole months compare to whole months, month-to-date to the same days last month) |
+| `list_transactions_to_review`, `get_merchant_category_history`, `list_rules`, `list_change_history` (live) | | The review backlog, per-merchant category patterns, existing rules, the change journal |
 
-Amounts use decimal **strings of integer minor units**, a currency code, and fraction digits. USD `"-5200"` with `fractionDigits: 2` is a $52.00 outflow. Account liabilities are negative. The demo's balance snapshots are independent of its short transaction sample. See [the tool contract](docs/tool-contract.md).
+With `--allow-writes`: `update_transactions`, `create_category_rule`, `delete_category_rule`, `revert_changes`, and `recategorize_matching`, which fixes past transactions matching a merchant or description (rules only affect new ones). It previews by default, changes nothing without `apply: true`, skips transfers and hand-edited transactions unless asked, and journals every change so `revert_changes` can undo it.
+
+Amounts use decimal **strings of integer minor units**, a currency code, and fraction digits, plus a readable `text` such as `"-$52.00"`. USD `"-5200"` with `fractionDigits: 2` is a $52.00 outflow. Budget and spending-breakdown amounts are positive for money spent. Account liabilities are negative. The demo's balance snapshots are independent of its short transaction sample. See [the tool contract](docs/tool-contract.md).
 
 ## What works
 
@@ -78,7 +82,7 @@ Amounts use decimal **strings of integer minor units**, a currency code, and fra
 - `ORIGIN_MCP_HTTP_HOST` (default `127.0.0.1`), `ORIGIN_MCP_HTTP_PORT` (`8080`), `ORIGIN_MCP_SESSION_FILE`, `ORIGIN_MCP_JOURNAL_FILE`, `ORIGIN_MCP_ALLOW_WRITES=1`.
 - The `Dockerfile` builds a non-root image that runs `serve`, keeping the session and the change journal in `/data`. Mount `/data` from a directory only you can read, and don't publish the port; let the proxy reach it over a private network.
 
-Run `login` on your own machine, then copy `session.json` into the server's `/data`.
+Run `login` on your own machine, then copy `session.json` into the server's `/data`, or use `scripts/relogin-server.sh [ssh-host]`, which signs in, sends the session over ssh and keeps no local copy. The server re-reads the file on its next request, so no restart is needed. It checks the sign-in at start and every 6 hours, logs failures, and reports the state on `/healthz`; when the session has expired, tools return an error telling the agent to ask for a re-login.
 
 ## Boundaries
 

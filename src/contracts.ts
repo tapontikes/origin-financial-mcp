@@ -9,7 +9,8 @@ export const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value)
 export const moneySchema = z.object({
   minorUnits: z.string().regex(/^-?(0|[1-9]\d*)$/),
   currency: z.string().regex(/^[A-Z]{3}$/),
-  fractionDigits: z.number().int().min(0).max(4)
+  fractionDigits: z.number().int().min(0).max(4),
+  text: z.string().max(40).optional()      // readable form, e.g. "-$45.12"
 }).strict();
 
 export const accountSchema = z.object({
@@ -121,7 +122,83 @@ export const statusOutput = z.object({
   liveReady: z.boolean(),
   credentials: z.enum(["not-required", "not-configured", "configured", "invalid"]),
   upstreamChecked: z.boolean(),
-  message: z.string()
+  message: z.string(),
+  signedInAt: z.string().nullable().optional(),         // when the stored session was created by `login`, if known
+  lastSuccessfulRefreshAt: z.string().nullable().optional()
+}).strict();
+
+// ---- Spending breakdown (live only) ----
+export const spendingInput = z.object({
+  startDate: dateSchema,
+  endDate: dateSchema,
+  groupBy: z.enum(["category", "merchant", "group", "account"]).default("category"),
+  kind: z.enum(["expense", "income"]).default("expense").describe("expense = money out by expense category (refunds net out); income = money in by income category. Transfers are never counted."),
+  includePending: z.boolean().default(true),
+  compareToPrevious: z.boolean().default(true).describe("Also total the same-length period just before startDate."),
+  limit: z.number().int().min(1).max(200).default(30)
+}).strict().refine((v) => v.endDate >= v.startDate, { message: "endDate must be on or after startDate.", path: ["endDate"] })
+  .refine((v) => Date.parse(v.endDate) - Date.parse(v.startDate) <= 366 * 86_400_000, { message: "Request at most 367 inclusive calendar days.", path: ["endDate"] });
+export const spendingOutput = z.object({
+  meta: metaSchema,
+  period: z.object({ startDate: dateSchema, endDate: dateSchema }).strict(),
+  previousPeriod: z.object({ startDate: dateSchema, endDate: dateSchema }).strict().nullable(),
+  groupBy: z.string(),
+  kind: z.string(),
+  text: z.string(),
+  total: moneySchema,
+  previousTotal: moneySchema.nullable(),
+  transactionCount: z.number().int(),
+  rows: z.array(z.object({
+    key: z.string().nullable(),            // category / group / account id; null for uncategorized; merchant rows use the name
+    name: z.string(),
+    amount: moneySchema,                    // positive = money out for expense, money in for income
+    count: z.number().int(),
+    sharePercent: z.number().nullable(),
+    previousAmount: moneySchema.nullable(),
+    changePercent: z.number().nullable(),
+    text: z.string()
+  }).strict()),
+  otherRows: z.number().int()               // rows beyond `limit`, folded out
+}).strict();
+
+// ---- Retroactive recategorization (writes) ----
+export const recategorizeMatchingInput = z.object({
+  matchField: z.enum(["vendor", "description"]).describe("vendor = merchant name; description = the bank's original text. Same meaning as in create_category_rule."),
+  operator: z.enum(["equal", "contains"]).describe("Case-insensitive."),
+  value: z.string().min(2).max(300),
+  categoryId: id.describe("Category to set, from list_categories."),
+  startDate: dateSchema.optional().describe("Default: 365 days before endDate."),
+  endDate: dateSchema.optional().describe("Default: today."),
+  accountId: id.optional(),
+  onlyFromCategoryId: id.optional().describe("Only change transactions currently in this category."),
+  includeManuallyEdited: z.boolean().default(false).describe("Also change transactions someone already edited by hand."),
+  includeTransfers: z.boolean().default(false).describe("Also change transactions currently categorized as transfers (skipped by default so moving money between accounts never turns into income or spending)."),
+  markReviewed: z.boolean().default(true),
+  apply: z.boolean().default(false).describe("false (default) = preview only. true = make the changes (journaled; revert with revert_changes)."),
+  note: z.string().max(200).optional()
+}).strict();
+export const recategorizeMatchingOutput = z.object({
+  meta: metaSchema,
+  applied: z.boolean(),
+  batchId: z.string().nullable(),
+  text: z.string(),
+  matched: z.number().int(),
+  toChange: z.number().int(),
+  alreadyInCategory: z.number().int(),
+  skippedManuallyEdited: z.number().int(),
+  skippedTransfers: z.number().int(),
+  changed: z.number().int(),
+  failed: z.number().int(),
+  transactions: z.array(z.object({
+    transactionId: id,
+    date: dateSchema,
+    description: z.string().max(300),
+    merchant: z.string().max(300).nullable(),
+    amount: moneySchema,
+    fromCategory: z.string().max(100).nullable(),
+    outcome: z.enum(["will_change", "changed", "failed", "already_in_category", "skipped_manually_edited", "skipped_transfer"]),
+    error: z.string().nullable()
+  }).strict())
 }).strict();
 
 // ---- Categorization tools (live only) ----
@@ -281,4 +358,6 @@ export interface FinanceAdapter {
   deleteRule?(input: z.infer<typeof deleteRuleInput>): Promise<z.infer<typeof deleteRuleOutput>>;
   listChangeHistory?(input: z.infer<typeof changeHistoryInput>): Promise<z.infer<typeof changeHistoryOutput>>;
   revertChanges?(input: z.infer<typeof revertInput>): Promise<z.infer<typeof revertOutput>>;
+  getSpendingBreakdown?(input: z.infer<typeof spendingInput>): Promise<z.infer<typeof spendingOutput>>;
+  recategorizeMatching?(input: z.infer<typeof recategorizeMatchingInput>): Promise<z.infer<typeof recategorizeMatchingOutput>>;
 }

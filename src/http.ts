@@ -10,7 +10,7 @@ import { createServer } from "./server.js";
  * Every request must carry `Authorization: Bearer <ORIGIN_MCP_HTTP_TOKEN>`. Stateless: each POST gets
  * a fresh MCP server over the one shared adapter (so the Origin sign-in and caches are shared).
  */
-export interface HttpOptions { host: string; port: number; token: string; path?: string }
+export interface HttpOptions { host: string; port: number; token: string; path?: string; health?: () => unknown }
 
 const MAX_BODY = 1024 * 1024;
 const digest = (s: string) => createHash("sha256").update(s).digest();
@@ -40,7 +40,10 @@ export function serveHttp(adapter: FinanceAdapter, opts: HttpOptions) {
 
   const http = createHttpServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://x");
-    if (url.pathname === "/healthz" && req.method === "GET") { res.writeHead(200, { "content-type": "application/json" }).end("{\"ok\":true}"); return; }
+    if (url.pathname === "/healthz" && req.method === "GET") {
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true, ...(opts.health ? { origin: opts.health() } : {}) }));
+      return;
+    }
     if (url.pathname !== path) return deny(res, 404, "not found");
     if (!timingSafeEqual(digest(req.headers.authorization ?? ""), want)) return deny(res, 401, "unauthorized");
     if (req.method !== "POST") return deny(res, 405, "stateless server: POST only");
